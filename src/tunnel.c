@@ -48,8 +48,10 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
-#include <ifaddrs.h>
 #include <netdb.h>
+#ifndef _WIN32
+#include <ifaddrs.h>
+#endif
 #if HAVE_PTY_H
 #include <pty.h>
 #elif HAVE_UTIL_H
@@ -58,9 +60,13 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/tcp.h>
+#ifdef _WIN32
+#include "windows/pppd.h"
+#else
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <termios.h>
+#endif
 #if HAVE_LIBUTIL_H
 #include <libutil.h>
 #endif
@@ -71,6 +77,7 @@
 #include <assert.h>
 
 
+#ifndef _WIN32
 struct ofv_varr {
 	unsigned int cap;	// current capacity
 	unsigned int off;	// next slot to write, always < max(cap - 1, 1)
@@ -108,6 +115,7 @@ static int ofv_append_varr(struct ofv_varr *p, const char *x)
 	p->data[++p->off] = NULL;
 	return 0;
 }
+#endif
 
 static int on_ppp_if_up(struct tunnel *tunnel)
 {
@@ -167,6 +175,7 @@ static int on_ppp_if_down(struct tunnel *tunnel)
 	return 0;
 }
 
+#ifndef _WIN32 // see windows/pppd.c
 static int pppd_run(struct tunnel *tunnel)
 {
 	pid_t pid;
@@ -613,6 +622,7 @@ int ppp_interface_is_up(struct tunnel *tunnel)
 
 	return 0;
 }
+#endif // _WIN32
 
 static int get_gateway_host_ip(struct tunnel *tunnel)
 {
@@ -663,6 +673,8 @@ static int tcp_connect(struct tunnel *tunnel)
 #if HAVE_SO_BINDTODEVICE
 		ret = setsockopt(handle, SOL_SOCKET, SO_BINDTODEVICE,
 		                 tunnel->config->iface_name, iface_len);
+#elif defined(_WIN32)
+		ret = win_bind_to_interface(handle, tunnel->config->iface_name);
 #else
 		struct ifreq ifr;
 
@@ -884,6 +896,15 @@ static int ssl_verify_cert(struct tunnel *tunnel)
 		ret = 0;
 		goto free_cert;
 	}
+#ifdef _WIN32
+	// OpenSSL does not know about the certificate authorities of the system
+	if (!tunnel->config->ca_file
+	    && win_verify_cert(tunnel->ssl_handle, tunnel->config->gateway_host)) {
+		log_debug("Gateway certificate validation succeeded.\n");
+		ret = 0;
+		goto free_cert;
+	}
+#endif
 	log_debug("Gateway certificate validation failed.\n");
 
 	// If validation failed, check if cert is in the white list
@@ -1021,9 +1042,11 @@ int ssl_connect(struct tunnel *tunnel)
 		goto err_ssl_socket;
 	}
 
+#ifndef _WIN32 // see win_verify_cert()
 	/* Load the OS default CA files */
 	if (!SSL_CTX_set_default_verify_paths(tunnel->ssl_context))
 		log_error("Could not load OS OpenSSL files.\n");
+#endif
 
 	if (tunnel->config->ca_file) {
 		if (!SSL_CTX_load_verify_locations(tunnel->ssl_context,
@@ -1326,9 +1349,11 @@ int ssl_connect(struct tunnel *tunnel)
 	if (ssl_verify_cert(tunnel))
 		goto err_ssl_handle;
 
+#ifdef SIGPIPE
 	// Disable SIGPIPE (occurs when trying to write to an already-closed
 	// socket).
 	signal(SIGPIPE, SIG_IGN);
+#endif
 
 	return 0;
 

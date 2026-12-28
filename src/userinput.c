@@ -21,8 +21,14 @@
 
 #include <unistd.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <process.h>
+#define pipe(fds) _pipe(fds, 4096, _O_BINARY | _O_NOINHERIT)
+#else
 #include <sys/wait.h>
 #include <termios.h>
+#endif
 
 #include <assert.h>
 #include <ctype.h>
@@ -138,6 +144,9 @@ static int pinentry_read(int from, char **retstr)
 	} while (buf[len - 1] != '\n');
 	// overwrite the newline with a null character
 	buf[len - 1] = '\0';
+	// some programs end lines with "\r\n" on Windows
+	if (len > 1 && buf[len - 2] == '\r')
+		buf[len - 2] = '\0';
 
 	if (strcmp(buf, "OK") == 0 || strncmp(buf, "OK ", 3) == 0
 	    || strncmp(buf, "D ", 2) == 0) {
@@ -208,7 +217,11 @@ static void pinentry_read_password(const char *pinentry, const char *hint,
 	int from_pinentry[2];
 	int to_pinentry[2];
 	int pinentry_status;
+#ifdef _WIN32
+	intptr_t pinentry_pid;
+#else
 	pid_t pinentry_pid;
+#endif
 	char *escaped;
 	char *retstr;
 	int ret;
@@ -227,6 +240,17 @@ static void pinentry_read_password(const char *pinentry, const char *hint,
 		return;
 	}
 
+#ifdef _WIN32
+	pinentry_pid = win_spawn_piped(pinentry, to_pinentry[0], from_pinentry[1]);
+	if (pinentry_pid == -1) {
+		perror(pinentry);
+		close(to_pinentry[0]);
+		close(to_pinentry[1]);
+		close(from_pinentry[0]);
+		close(from_pinentry[1]);
+		return;
+	}
+#else
 	pinentry_pid = fork();
 	if (pinentry_pid == -1) {
 		perror("fork");
@@ -252,6 +276,7 @@ static void pinentry_read_password(const char *pinentry, const char *hint,
 		perror(pinentry);
 		exit(EXIT_FAILURE);
 	}
+#endif
 
 	close(to_pinentry[0]);
 	close(from_pinentry[1]);
@@ -325,15 +350,22 @@ out:
 	close(to_pinentry[1]);
 	close(from_pinentry[0]);
 
+#ifdef _WIN32
+	if (_cwait(&pinentry_status, pinentry_pid, 0) == -1)
+		perror("_cwait");
+#else
 	if (waitpid(pinentry_pid, &pinentry_status, 0) == -1)
 		perror("waitpid");
+#endif
 }
 
 void read_password(const char *pinentry, const char *hint,
                    const char *prompt, char *pass, size_t len)
 {
+#ifndef _WIN32
 	int masked = 0;
 	struct termios oldt, newt;
+#endif
 	size_t i;
 
 	if (pinentry && *pinentry) {
@@ -344,6 +376,12 @@ void read_password(const char *pinentry, const char *hint,
 	printf("%s", prompt);
 	fflush(stdout);
 
+#ifdef _WIN32
+	if (win_read_password(pass, len) == 0) {
+		printf("\n");
+		return;
+	}
+#else
 	// Try to hide user input
 	if (tcgetattr(STDIN_FILENO, &oldt) == 0) {
 		newt = oldt;
@@ -351,6 +389,7 @@ void read_password(const char *pinentry, const char *hint,
 		tcsetattr(STDIN_FILENO, TCSANOW, &newt);
 		masked = 1;
 	}
+#endif
 
 	for (i = 0; i < len; i++) {
 		int c = getchar();
@@ -361,8 +400,10 @@ void read_password(const char *pinentry, const char *hint,
 	}
 	pass[i] = '\0';
 
+#ifndef _WIN32
 	if (masked)
 		tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+#endif
 
 	printf("\n");
 }

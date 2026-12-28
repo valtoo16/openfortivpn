@@ -45,6 +45,7 @@ struct ppp_packet_pool {
 	struct ppp_packet *list_tail;
 	size_t queued_bytes; // memory held by the queued packets
 	int dropping; // set while packets are being dropped
+	int closed; // set when no more packets will be read
 };
 
 #define init_ppp_packet_pool(pool) \
@@ -55,6 +56,7 @@ struct ppp_packet_pool {
 		(pool)->list_tail = NULL; \
 		(pool)->queued_bytes = 0; \
 		(pool)->dropping = 0; \
+		(pool)->closed = 0; \
 	} while (0)
 
 #define destroy_ppp_packet_pool(pool) \

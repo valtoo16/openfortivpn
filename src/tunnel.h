@@ -63,8 +63,12 @@ struct tunnel {
 	struct ppp_packet_pool ssl_to_pty_pool;
 	struct ppp_packet_pool pty_to_ssl_pool;
 
+#ifdef _WIN32
+	struct win_pppd	*win_pppd;
+#else
 	pid_t	pppd_pid;
 	pid_t	pppd_pty;
+#endif
 	char	ppp_iface[ROUTE_IFACE_LEN];
 
 	int	ssl_socket;

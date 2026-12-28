@@ -31,6 +31,9 @@
 #include "ssl.h"
 #include "tunnel.h"
 #include "log.h"
+#ifdef _WIN32
+#include "windows/pppd.h"
+#endif
 
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -201,7 +204,7 @@ static void pool_push(struct ppp_packet_pool *pool, struct ppp_packet *new,
 }
 
 /*
- * Gets the first packet from a pool.
+ * Gets the first packet from a pool, or NULL if the pool is closed.
  */
 static struct ppp_packet *pool_pop(struct ppp_packet_pool *pool)
 {
@@ -209,8 +212,13 @@ static struct ppp_packet *pool_pop(struct ppp_packet_pool *pool)
 
 	pthread_mutex_lock(&pool->mutex);
 
-	while (pool->list_head == NULL)
+	while (pool->list_head == NULL && !pool->closed)
 		pthread_cond_wait(&pool->new_data, &pool->mutex);
+
+	if (pool->closed) {
+		pthread_mutex_unlock(&pool->mutex);
+		return NULL;
+	}
 
 	first = pool->list_head;
 	pool->list_head = first->next;
@@ -227,6 +235,102 @@ static struct ppp_packet *pool_pop(struct ppp_packet_pool *pool)
 static os_semaphore_t sem_pppd_ready;
 static os_semaphore_t sem_if_config;
 static os_semaphore_t sem_stop_io;
+
+#ifdef _WIN32
+
+static volatile int stopping;
+
+/*
+ * Adds a frame for the gateway to the 'pty_to_ssl' pool.
+ */
+static void push_frame(void *arg, const uint8_t *frame, size_t len)
+{
+	struct tunnel *tunnel = (struct tunnel *) arg;
+	struct ppp_packet *packet = malloc(sizeof(*packet) + 6 + len);
+
+	if (packet == NULL) {
+		log_error("malloc: %s\n", strerror(errno));
+		return;
+	}
+	packet->len = len;
+	memcpy(pkt_data(packet), frame, len);
+	log_debug("%s ---> gateway (%zu bytes)\n", PPP_DAEMON, packet->len);
+	log_packet("ppp:    ", packet->len, pkt_data(packet));
+	pool_push(&tunnel->pty_to_ssl_pool, packet, "ppp-to-gateway");
+}
+
+/*
+ * Thread to negotiate the PPP connection, then to read packets from the network
+ * interface and add them to the 'pty_to_ssl' pool.
+ */
+static void *pppd_read(void *arg)
+{
+	struct tunnel *tunnel = (struct tunnel *) arg;
+
+	log_debug("%s thread\n", __func__);
+
+	win_pppd_start(tunnel, push_frame);
+	SEM_POST(&sem_pppd_ready);
+
+	while (win_pppd_read(tunnel) == 0)
+		;
+
+	// Send message to main thread to stop other threads
+	SEM_POST(&sem_stop_io);
+	return NULL;
+}
+
+/*
+ * Thread to pop packets from the 'ssl_to_pty' pool, and process them or send
+ * them to the network interface.
+ */
+static void *pppd_write(void *arg)
+{
+	struct tunnel *tunnel = (struct tunnel *) arg;
+	struct ppp_packet *packet;
+	int ret = 0;
+
+	SEM_WAIT(&sem_pppd_ready);
+
+	log_debug("%s thread\n", __func__);
+
+	while (ret == 0) {
+		// This waits until a packet has arrived from the gateway
+		packet = pool_pop(&tunnel->ssl_to_pty_pool);
+		if (packet == NULL)
+			break;
+		ret = win_pppd_write(tunnel, pkt_data(packet), packet->len);
+		free(packet);
+	}
+
+	// Send message to main thread to stop other threads
+	SEM_POST(&sem_stop_io);
+	return NULL;
+}
+
+static void close_pool(struct ppp_packet_pool *pool)
+{
+	pthread_mutex_lock(&pool->mutex);
+	pool->closed = 1;
+	pthread_cond_broadcast(&pool->new_data);
+	pthread_mutex_unlock(&pool->mutex);
+}
+
+/*
+ * Makes all threads return. pthread_cancel() cannot do that on Windows, where
+ * it does not interrupt system calls.
+ */
+static void stop_threads(struct tunnel *tunnel)
+{
+	stopping = 1;
+	SEM_POST(&sem_if_config);
+	close_pool(&tunnel->ssl_to_pty_pool);
+	close_pool(&tunnel->pty_to_ssl_pool);
+	win_pppd_stop(tunnel);
+	shutdown(tunnel->ssl_socket, SD_BOTH);
+}
+
+#else
 
 /*
  * Thread to read bytes from the pppd pty, convert them to ppp packets and add
@@ -415,6 +519,8 @@ err_free_buf:
 	return NULL;
 }
 
+#endif // _WIN32
+
 #define packet_is_ip_plus_dns(packet) \
 	((packet)->len >= 12 \
 	 && pkt_data(packet)[0] == 0x80 \
@@ -597,6 +703,8 @@ static void *ssl_write(void *arg)
 
 		// This waits until a packet has arrived from pppd
 		packet = pool_pop(&tunnel->pty_to_ssl_pool);
+		if (packet == NULL)
+			break;
 
 		pkt_header(packet)[0] = (6 + packet->len) >> 8;
 		pkt_header(packet)[1] = (6 + packet->len) & 0xff;
@@ -638,6 +746,10 @@ static void *if_config(void *arg)
 	SEM_WAIT(&sem_if_config);
 
 	while (1) {
+#ifdef _WIN32
+		if (stopping)
+			return NULL;
+#endif
 		if (ppp_interface_is_up(tunnel)) {
 			if (tunnel->on_ppp_if_up != NULL)
 				if (tunnel->on_ppp_if_up(tunnel))
@@ -690,7 +802,11 @@ int io_loop(struct tunnel *tunnel)
 
 	init_ssl_locks();
 
+#ifdef _WIN32
+	stopping = 0;
+#else
 	init_hdlc();
+#endif
 
 	/*
 	 * I noticed that using TCP_NODELAY (i.e. disabling Nagle's algorithm)
@@ -709,6 +825,10 @@ int io_loop(struct tunnel *tunnel)
 		goto err_sockopt;
 	}
 
+#ifdef _WIN32
+	if (win_set_ctrl_handler(sig_handler))
+		goto err_signal;
+#else
 // on osx this prevents the program from being stopped with ctrl-c
 #if !HAVE_MACH_MACH_H
 	// Disable SIGINT and SIGTERM for the future spawned threads
@@ -728,6 +848,7 @@ int io_loop(struct tunnel *tunnel)
 	// Ignore SIGHUP
 	if (signal(SIGHUP, SIG_IGN) == SIG_ERR)
 		goto err_signal;
+#endif // _WIN32
 
 	// create all workers, stop on first error and bail out
 	ret = pthread_create(&pty_read_thread, NULL, pppd_read, tunnel);
@@ -760,7 +881,7 @@ int io_loop(struct tunnel *tunnel)
 		goto err_thread;
 	}
 
-#if !HAVE_MACH_MACH_H
+#if !HAVE_MACH_MACH_H && !defined(_WIN32)
 	// Restore the signal for the main thread
 	pthread_sigmask(SIG_SETMASK, &oldset, NULL);
 #endif
@@ -769,6 +890,9 @@ int io_loop(struct tunnel *tunnel)
 	SEM_WAIT(&sem_stop_io);
 
 	log_info("Cancelling threads...\n");
+#ifdef _WIN32
+	stop_threads(tunnel);
+#else
 	// no goto err_thread here, try to cancel all threads
 	ret = pthread_cancel(if_config_thread);
 	if (ret != 0)
@@ -789,6 +913,7 @@ int io_loop(struct tunnel *tunnel)
 	ret = pthread_cancel(pty_read_thread);
 	if (ret != 0)
 		log_debug("Error canceling pty_read_thread: %s\n", strerror(ret));
+#endif
 
 	log_info("Cleanup, joining threads...\n");
 	// failure to clean is a possible zombie thread, consider it fatal

@@ -97,6 +97,9 @@ static inline int handle_ssl_error(SSL *ssl, int ret)
 	if (SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN)
 		return ERR_TLS_CLOSED;
 
+#ifdef _WIN32
+	win_set_socket_errno();
+#endif
 	code = SSL_get_error(ssl, ret);
 	if (code == SSL_ERROR_WANT_READ || code == SSL_ERROR_WANT_WRITE)
 		return ERR_TLS_AGAIN; // The caller should try again

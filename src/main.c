@@ -62,6 +62,9 @@
 #define PPPD_HELP \
 "  --ppp-system=<system>         Connect to the specified system as defined in\n" \
 "                                /etc/ppp/ppp.conf.\n"
+#elif defined(_WIN32) // PPP is built in
+#define PPPD_USAGE ""
+#define PPPD_HELP ""
 #else
 #error "Neither HAVE_USR_SBIN_PPPD nor HAVE_USR_SBIN_PPP have been defined."
 #endif
@@ -92,11 +95,19 @@ PPPD_USAGE \
 "       openfortivpn --version\n" \
 "\n"
 
+#ifdef _WIN32
+#define PPP_SUMMARY \
+"<host>:<port>. It must be run as administrator.\n"
+#else
+#define PPP_SUMMARY \
+"<host>:<port>. It spawns a pppd process and operates the communication between\n" \
+"the gateway and this process.\n"
+#endif
+
 #define summary \
 "Client for PPP+TLS VPN tunnel services.\n" \
 "openfortivpn connects to a VPN by setting up a tunnel to the gateway at\n" \
-"<host>:<port>. It spawns a pppd process and operates the communication between\n" \
-"the gateway and this process.\n" \
+PPP_SUMMARY \
 "\n"
 
 #ifdef TLS1_3_VERSION
@@ -332,6 +343,10 @@ int main(int argc, char *argv[])
 		{NULL, 0, NULL, 0}
 	};
 
+#ifdef _WIN32
+	win_init();
+	config_file = win_default_config_file();
+#endif
 	init_logging();
 
 	while (1) {
@@ -743,7 +758,11 @@ int main(int argc, char *argv[])
 		log_debug("One-time password = \"%s\"\n", cfg.otp);
 
 	if (geteuid() != 0) {
+#ifdef _WIN32
+		log_error("This process must be run as administrator.\n");
+#else
 		log_error("This process was not spawned with root privileges, which are required.\n");
+#endif
 		ret = EXIT_FAILURE;
 		goto exit;
 	}

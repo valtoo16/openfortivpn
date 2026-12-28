@@ -20,10 +20,13 @@ PATHFILES =
 CLEAN_LOCALS =
 EXTRA_DIST = \
 	autogen.sh \
+	build-windows.ps1 \
 	CHANGELOG.md \
 	LICENSE \
 	LICENSE.OpenSSL \
-	README.md
+	README.md \
+	src/windows \
+	tests/windows
 
 DISTCHECK_CONFIGURE_FLAGS = \
 	CFLAGS=-Werror \
