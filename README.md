@@ -196,6 +196,47 @@ For other distros, you'll need to build and install from source:
 
     Finally, install runtime dependency `ppp` or `pppd`.
 
+### Building for Windows
+
+openfortivpn runs natively on 64-bit Windows 10 (version 2004 or later) and
+Windows 11. It does not need `pppd`: PPP is built in, and the network interface
+is provided by [Wintun](https://www.wintun.net).
+
+1.  Install [MSYS2](https://www.msys2.org), then run in its terminal:
+
+    ```shell
+    pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl
+    ```
+
+2.  Build from PowerShell. This also downloads `wintun.dll`:
+
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File .\build-windows.ps1
+    ```
+
+3.  Copy `openfortivpn.exe` and `wintun.dll` from `build\windows` to a folder that
+    only administrators can modify, such as `C:\Program Files\openfortivpn`. Run it
+    from a terminal opened as administrator:
+
+    ```powershell
+    .\openfortivpn.exe vpn-gateway:8443 --username=foo
+    ```
+
+    Press Ctrl+C to disconnect.
+
+Differences with other systems:
+* The default configuration file is `%APPDATA%\openfortivpn\config`.
+* The options for `pppd` and `resolvconf` do not exist. They are ignored in the
+  configuration file.
+* The gateway certificate is verified with the Windows certificate stores, or
+  with `--ca-file` only if this option is used.
+* The default route is never replaced, as if `--half-internet-routes=1` was used.
+* `--use-syslog` writes to the Windows event log, without debug messages: they hold
+  secrets and all users can read this log.
+
+Disconnect other VPNs first. Some of them, such as ProtonVPN, force Windows to
+use their own name servers, which prevents names of the VPN from being resolved.
+
 Running as root?
 ----------------
 
