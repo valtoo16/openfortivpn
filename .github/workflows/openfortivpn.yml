@@ -54,3 +54,26 @@ jobs:
           export PKG_CONFIG_PATH="$HOME/.openfortivpn-deps/lib/pkgconfig"
           ./configure --prefix=/usr --sysconfdir=/etc
           make
+
+  build-windows:
+    name: Build for Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Install Dependencies
+        run: >-
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed
+          mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl
+
+      - name: Build and Test
+        run: ./build-windows.ps1 -Test
+
+      - name: Test with the Network Driver
+        run: |
+          $env:OPENSSL = 'C:\msys64\ucrt64\bin\openssl.exe'
+          python tests/windows/test_driver.py build/windows/openfortivpn.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/windows/test_driver.py build/windows/openfortivpn.exe --full
