@@ -24,12 +24,12 @@
 void win_init_openssl(void)
 {
 	/*
-	 * The default location of openssl.cnf depends on how OpenSSL was built
-	 * and other users may be able to create this file, which can load code
-	 * in this process. Only use a configuration that was asked for.
+	 * An OpenSSL configuration can load code in this process, which runs as
+	 * administrator. Never use one: other users may be able to create the
+	 * default openssl.cnf, and any program of this user can set
+	 * OPENSSL_CONF without being administrator.
 	 */
-	if (!getenv("OPENSSL_CONF"))
-		OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL);
+	OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL);
 }
 
 static PCCERT_CONTEXT add_to_store(HCERTSTORE store, X509 *cert)

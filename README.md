@@ -226,6 +226,11 @@ is provided by [Wintun](https://www.wintun.net).
 
 Differences with other systems:
 * The default configuration file is `%APPDATA%\openfortivpn\config`.
+* `pinentry` requires the full path of the program, and is ignored in the default
+  configuration file: programs that do not run as administrator can change this
+  file, and must not choose what openfortivpn runs.
+* The OpenSSL configuration file and `OPENSSL_CONF` are ignored, for the same
+  reason. Smartcards (`pkcs11:`) are therefore not supported.
 * The options for `pppd` and `resolvconf` do not exist. They are ignored in the
   configuration file.
 * The gateway certificate is verified with the Windows certificate stores, or

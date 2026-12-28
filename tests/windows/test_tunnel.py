@@ -30,14 +30,15 @@ EXE = str(pathlib.Path(sys.argv[1]).resolve())
 class Client:
     """The program under test."""
 
-    def __init__(self, port, *args, stdin="", config="", cwd=None, path=""):
+    def __init__(self, port, *args, stdin="", config="", cwd=None, extra_env=None):
         host = [f"localhost:{port}"] if port else []
         env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
-        env["PATH"] = path + os.pathsep + env["PATH"]
+        env.update(extra_env or {})
+        config_args = [] if config is None else ["-c", config]
         self.output = ""
         self.changed = threading.Condition()
         self.process = subprocess.Popen(
-            [EXE, *host, "-v", "-c", config, "--no-routes", "--set-dns=0", *args],
+            [EXE, *host, "-v", *config_args, "--no-routes", "--set-dns=0", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, env=env, cwd=cwd)
         self.process.stdin.write(stdin.encode())
@@ -189,24 +190,51 @@ def test_password(cert, _tmp):
 
 
 def test_pinentry(cert, tmp):
-    """Password from a program in the PATH, but not in the current directory."""
+    """Password from a program. It is not searched in unsafe places."""
     directory = tmp / "pinentry dir"
     directory.mkdir()
     program = pathlib.Path(EXE).with_name("pinentry-test.exe")
     shutil.copy(program, directory / "planted-pinentry.exe")
     gateway = gw.Gateway(cert, idle)
     args = [gateway.port, "-u", "me", trusted(cert), "--pinentry"]
-    for name, options in [
-            (str(program), {}),
-            ("planted-pinentry", {"path": str(directory)}),
-    ]:
-        client = Client(*args, name, **options)
-        client.wait_for("Tunnel is up and running.")
-        client.interrupt()
-        client.finish(0)
-    client = Client(*args, "planted-pinentry", cwd=directory)
+    client = Client(*args, str(program))
+    client.wait_for("Tunnel is up and running.")
+    client.interrupt()
+    client.finish(0)
+    path = str(directory) + os.pathsep + os.environ["PATH"]
+    for options in {"extra_env": {"PATH": path}}, {"cwd": directory}:
+        client = Client(*args, "planted-pinentry", **options)
+        client.finish(1)
+        assert "Could not authenticate" in client.output, client.output
+
+
+def test_default_config_file(cert, tmp):
+    """The default configuration file cannot choose a program to run."""
+    gateway = gw.Gateway(cert, idle)
+    program = pathlib.Path(EXE).with_name("pinentry-test.exe")
+    directory = tmp / "appdata" / "openfortivpn"
+    directory.mkdir(parents=True)
+    (directory / "config").write_text(
+        f"host = localhost\nport = {gateway.port}\nusername = me\npinentry = {program}\n")
+    client = Client(None, trusted(cert), config=None,
+                    extra_env={"APPDATA": str(tmp / "appdata")})
     client.finish(1)
+    assert "Ignoring pinentry" in client.output, client.output
     assert "Could not authenticate" in client.output, client.output
+
+
+def test_openssl_conf(cert, tmp):
+    """OPENSSL_CONF is ignored: it can load code. This one would be an error."""
+    config = tmp / "openssl.cnf"
+    config.write_text("config_diagnostics = 1\nopenssl_conf = init\n[init]\n"
+                      "providers = list\n[list]\nplanted = planted\n"
+                      "[planted]\nmodule = C:/missing.dll\nactivate = 1\n")
+    gateway = gw.Gateway(cert, idle)
+    client = Client(gateway.port, "-u", "me", "-p", "secret", trusted(cert),
+                    extra_env={"OPENSSL_CONF": str(config)})
+    client.wait_for("Tunnel is up and running.")
+    client.interrupt()
+    client.finish(0)
 
 
 def test_wrong_password(cert, _tmp):

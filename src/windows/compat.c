@@ -153,41 +153,27 @@ int win_read_password(char *pass, size_t len)
 	return 0;
 }
 
-/*
- * Finds a program in the PATH. _spawnlp() and empty or relative entries of the
- * PATH would also search the current directory, which may belong to another user.
- */
-static int find_program(const char *program, char *path, size_t size)
+static int is_absolute_path(const char *path)
 {
-	char *entries = strdup(getenv("PATH") ? getenv("PATH") : "");
-	char *next = entries, *entry;
-	DWORD len = 0;
-
-	while (len == 0 && (entry = strsep(&next, ";")) != NULL) {
-		int absolute = (isalpha((unsigned char) entry[0])
-		                && entry[1] == ':' && entry[2] == '\\')
-		               || strncmp(entry, "\\\\", 2) == 0;
-
-		if (absolute)
-			len = SearchPathA(entry, program, ".exe", size, path, NULL);
-	}
-	free(entries);
-	return len > 0 && len < size ? 0 : -1;
+	return (isalpha((unsigned char) path[0]) && path[1] == ':'
+	        && (path[2] == '\\' || path[2] == '/'))
+	       || strncmp(path, "\\\\", 2) == 0;
 }
 
 intptr_t win_spawn_piped(const char *program, int child_stdin, int child_stdout)
 {
 	int saved_stdin, saved_stdout;
-	char path[MAX_PATH];
 	char *quoted;
 	intptr_t process = -1;
 
-	if (!strpbrk(program, "/\\:")) {
-		if (find_program(program, path, sizeof(path))) {
-			errno = ENOENT;
-			return -1;
-		}
-		program = path;
+	/*
+	 * The program will run as administrator. Do not search it in the current
+	 * directory or in the PATH, where others may be able to write.
+	 */
+	if (!is_absolute_path(program)) {
+		log_error("The full path of the pinentry program is required.\n");
+		errno = EINVAL;
+		return -1;
 	}
 	quoted = malloc(strlen(program) + 3);
 	if (!quoted)

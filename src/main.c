@@ -684,6 +684,17 @@ int main(int argc, char *argv[])
 		else
 			log_warn("Could not load configuration file \"%s\" (%s).\n",
 			         config_file, strerror(-ret));
+#ifdef _WIN32
+		/*
+		 * Any program of this user can write to the default file without
+		 * being administrator. It must not choose what we run.
+		 */
+		if (cfg.pinentry && config_file == win_default_config_file()) {
+			log_warn("Ignoring pinentry in the default configuration file. Use --pinentry instead.\n");
+			free(cfg.pinentry);
+			cfg.pinentry = NULL;
+		}
+#endif
 	}
 	if (cli_cfg.password_set) {
 		if (cli_cfg.password[0] == '\0')
